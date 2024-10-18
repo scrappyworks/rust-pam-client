@@ -14,7 +14,7 @@ use crate::ffi::{from_pam_conv, into_pam_conv};
 use crate::session::{Session, SessionToken};
 use crate::{char_ptr_to_str, ConversationHandler};
 extern crate libc;
-pub extern crate pam_sys;
+extern crate pam_sys;
 
 use crate::{ExtResult, Flag, Result, PAM_SUCCESS};
 
