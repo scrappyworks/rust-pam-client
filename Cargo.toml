@@ -19,6 +19,5 @@ bitflags = { version="2.4.2", features = ["serde"] }
 libc = "0.2"
 pam-sys = "1.0.0-alpha5"
 rustversion = "1.0"
-enum-repr = "0.2"
 rpassword = { version="7.3.1", optional=true }
 serde = { version="1.0", optional=true, features=["derive"] }
