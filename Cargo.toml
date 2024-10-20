@@ -1,6 +1,6 @@
 [package]
 name = "pam-client2"
-version = "0.5.1"
+version = "0.5.2"
 authors = ["Christoph Grenz <christophg+gitorious@grenz-bonn.de>", "Eddie Billoir <lechatp@outlook.fr>"]
 edition = "2018"
 description = "Application API wrapper to Pluggable Authentication Modules (PAM) (forked and fixed version of pam-client)"
