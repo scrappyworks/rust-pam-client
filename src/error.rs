@@ -253,13 +253,13 @@ where
 ///
 /// Examples:
 /// ```rust
-/// # use pam_client::{Error, ErrorCode};
+/// # use pam_client2::{Error, ErrorCode};
 ///
 /// let error = Error::from(ErrorCode::ABORT);
 /// println!("{:?}", error);
 /// ```
 /// ```rust
-/// # use pam_client::{Error, ErrorCode};
+/// # use pam_client2::{Error, ErrorCode};
 ///
 /// let error: Error = ErrorCode::ABORT.into();
 /// println!("{:?}", error);
@@ -279,7 +279,7 @@ impl From<ErrorCode> for Error {
 ///
 /// ```rust
 /// # use std::convert::TryInto;
-/// # use pam_client::{Result, Error, ErrorCode};
+/// # use pam_client2::{Result, Error, ErrorCode};
 /// # fn some_succeeding_pam_function() -> Result<()> { Ok(()) }
 /// fn main() -> std::result::Result<(), std::io::Error> {
 ///     some_succeeding_pam_function()?;
@@ -288,7 +288,7 @@ impl From<ErrorCode> for Error {
 /// ```
 /// ```rust,should_panic
 /// # use std::convert::{Infallible, TryInto};
-/// # use pam_client::{Result, Error, ErrorCode};
+/// # use pam_client2::{Result, Error, ErrorCode};
 /// # fn some_failing_pam_function() -> Result<Infallible> {
 /// #     Err(ErrorCode::ABORT.into())
 /// # }

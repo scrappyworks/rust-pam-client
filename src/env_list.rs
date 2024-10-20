@@ -132,7 +132,7 @@ unsafe fn count_items<T: ?Sized>(mut ptr: *const *const T) -> usize {
 ///
 /// # Examples
 /// ```rust
-/// # use pam_client::Context;
+/// # use pam_client2::Context;
 /// # let handler = pam_client::conv_mock::Conversation::with_credentials("test".to_string(), "test".to_string());
 /// # let mut context = Context::new("dummy", None, handler).unwrap();
 /// // Print the PAM environment
@@ -144,7 +144,7 @@ unsafe fn count_items<T: ?Sized>(mut ptr: *const *const T) -> usize {
 /// The environment can be passed to [`std::process::Command`] by using [`EnvList::iter_tuples()`]:
 /// ```no_run
 /// use std::process::Command;
-/// # use pam_client::Context;
+/// # use pam_client2::Context;
 /// # let handler = pam_client::conv_mock::Conversation::with_credentials("test".to_string(), "test".to_string());
 /// # let mut context = Context::new("dummy", None, handler).unwrap();
 ///
@@ -163,7 +163,7 @@ unsafe fn count_items<T: ?Sized>(mut ptr: *const *const T) -> usize {
 /// #     pub fn execve<SA: AsRef<CStr>, SE: AsRef<CStr>>(path: &CStr, args: &[SA], env: &[SE]) -> Result<Infallible, ()> { panic!() }
 /// # } }
 /// # use std::ffi::CString;
-/// # use pam_client::Context;
+/// # use pam_client2::Context;
 /// # let handler = pam_client::conv_mock::Conversation::with_credentials("test".to_string(), "test".to_string());
 /// # let mut context = Context::new("dummy", None, handler).unwrap();
 /// use nix::unistd::execve;

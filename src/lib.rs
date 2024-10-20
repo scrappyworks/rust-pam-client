@@ -21,8 +21,8 @@
  * single program as the user after they successfully authenticated:
  *
  * ```no_run
- * use pam_client::{Context, Flag};
- * use pam_client::conv_cli::Conversation; // CLI implementation
+ * use pam_client2::{Context, Flag};
+ * use pam_client2::conv_cli::Conversation; // CLI implementation
  * use std::process::Command;
  * use std::os::unix::process::CommandExt;
  *
@@ -61,8 +61,8 @@
  *
  * Sample workflow for non-interactive authentication
  * ```no_run
- * use pam_client::{Context, Flag};
- * use pam_client::conv_mock::Conversation; // Non-interactive implementation
+ * use pam_client2::{Context, Flag};
+ * use pam_client2::conv_mock::Conversation; // Non-interactive implementation
  *
  * let mut context = Context::new(
  *    "my-service",  // Service name
@@ -81,8 +81,8 @@
  *
  * Sample workflow for session management without PAM authentication:
  * ```no_run
- * use pam_client::{Context, Flag};
- * use pam_client::conv_null::Conversation; // Null implementation
+ * use pam_client2::{Context, Flag};
+ * use pam_client2::conv_null::Conversation; // Null implementation
  *
  * let mut context = Context::new(
  *    "my-service",     // Service name
