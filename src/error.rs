@@ -166,12 +166,12 @@ impl<T> Debug for ErrorWith<T> {
 		// Hacky and not always correct, but the best we can do for now
 		// without specialization
 		if type_name::<T>() == type_name::<NoPayload>() {
-			f.debug_struct("pam_client::Error")
+			f.debug_struct("pam_client2::Error")
 				.field("code", &self.code)
 				.field("msg", &self.msg)
 				.finish()
 		} else {
-			f.debug_struct("pam_client::ErrorWith")
+			f.debug_struct("pam_client2::ErrorWith")
 				.field("code", &self.code)
 				.field("msg", &self.msg)
 				.field("payload", &DisplayHelper::new(&self.payload))
