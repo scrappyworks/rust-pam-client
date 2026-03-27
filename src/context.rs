@@ -467,7 +467,7 @@ impl<ConvT> Context<ConvT> {
 	/// `PAM_XAUTHDATA`.
 	#[rustversion::attr(since(1.48), doc(alias = "pam_set_item"))]
 	pub unsafe fn set_item(&mut self, item_type: c_int, value: *const c_void) -> Result<()> {
-		self.wrap_pam_return(pam_set_item(self.handle().into(), item_type, &*value))
+		self.wrap_pam_return(pam_set_item(self.handle().into(), item_type, value))
 	}
 
 	/// Returns a pointer to the raw conversation handler
