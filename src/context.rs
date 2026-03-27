@@ -889,7 +889,7 @@ mod tests {
 		let mut context = Context::new(
 			"test",
 			Some("user"),
-			&mut handler_a as &mut (dyn ConversationHandler),
+			&mut handler_a as &mut dyn ConversationHandler,
 		)
 		.unwrap();
 		// Set username
@@ -897,7 +897,7 @@ mod tests {
 		// Replace conversation handler and drop reference to `handler_a`
 		let (context, _) = context
 			.replace_conversation(
-				&mut handler_b as &mut (dyn ConversationHandler)
+				&mut handler_b as &mut dyn ConversationHandler
 			)
 			.unwrap();
 
