@@ -343,7 +343,7 @@ where
 	/// [authenticated]: `Self::authenticate()`
 	/// [authorized]: `Self::acct_mgmt()`
 	#[rustversion::attr(since(1.48), doc(alias = "pam_open_session"))]
-	pub fn open_session(&mut self, flags: Flag) -> Result<Session<ConvT>> {
+	pub fn open_session(&mut self, flags: Flag) -> Result<Session<'_, ConvT>> {
 		let bits = flags.bits();
 		let handle = self.handle().as_ptr();
 		self.wrap_pam_return(unsafe {
@@ -396,7 +396,7 @@ where
 	///
 	/// [authenticated]: Self::authenticate()
 	/// [authorized]: Self::acct_mgmt()
-	pub fn open_pseudo_session(&mut self, flags: Flag) -> Result<Session<ConvT>> {
+	pub fn open_pseudo_session(&mut self, flags: Flag) -> Result<Session<'_, ConvT>> {
 		self.wrap_pam_return(unsafe {
 			pam_setcred(self.handle().into(), (Flag::ESTABLISH_CRED | flags).bits())
 		})?;
@@ -405,7 +405,7 @@ where
 	}
 
 	/// Resume a session from a [`SessionToken`].
-	pub fn unleak_session(&mut self, token: SessionToken) -> Session<ConvT> {
+	pub fn unleak_session(&mut self, token: SessionToken) -> Session<'_, ConvT> {
 		Session::new(self, matches!(token, SessionToken::FullSession))
 	}
 }

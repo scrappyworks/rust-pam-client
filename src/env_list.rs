@@ -208,7 +208,7 @@ impl EnvList {
 	///
 	/// The iteration happens in deterministic, but unspecified order.
 	#[inline]
-	pub fn iter(&self) -> Iter {
+	pub fn iter(&self) -> Iter<'_> {
 		self.0.iter()
 	}
 
@@ -233,7 +233,7 @@ impl EnvList {
 	///
 	/// Provides compatibility with [`std::process::Command::envs()`].
 	#[inline]
-	pub fn iter_tuples(&self) -> TupleIter {
+	pub fn iter_tuples(&self) -> TupleIter<'_> {
 		TupleIter(self.0.iter())
 	}
 }
