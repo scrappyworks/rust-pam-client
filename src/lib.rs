@@ -137,7 +137,7 @@ pub use error::{Error, ErrorWith};
 pub use session::{Session, SessionToken};
 
 use pam_sys::*;
-pub extern crate pam_sys;
+pub extern crate pam_sys2 as pam_sys;
 
 fn char_ptr_to_str<'a>(ptr: *const c_char) -> Option<&'a str> {
 	if ptr.is_null() {
