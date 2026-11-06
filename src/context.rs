@@ -813,19 +813,19 @@ mod tests {
 				assert_eq!(value.to_string_lossy(), "1");
 			}
 		}
-		assert!(format!("{:?}", &env.iter_tuples()).contains("EnvItem"));
+		assert!(format!("{:?}", env.iter_tuples()).contains("EnvItem"));
 		for item in &env {
 			let string = item.to_string();
 			if string.starts_with("TEST=") {
 				assert_eq!(string, "TEST=1");
-				assert!(format!("{:?}", &item).contains("EnvItem"));
+				assert!(format!("{:?}", item).contains("EnvItem"));
 			} else if string.starts_with("TEST2=") {
 				let (_, v): (&OsStr, &OsStr) = item.into();
 				assert_eq!(v.to_string_lossy(), "2");
 			}
 			let _ = item.as_ref();
 		}
-		let _ = format!("{:?}", &env);
+		let _ = format!("{:?}", env);
 		assert!(!env.is_empty());
 		assert_eq!(env.len(), env.as_ref().len());
 		assert_eq!(env.as_ref(), context.envlist().as_ref());

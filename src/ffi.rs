@@ -577,7 +577,7 @@ mod tests {
 				"log contained unexpected message `left`"
 			);
 		} else {
-			assert!(false, "log contained unexpected message type");
+			panic!("log contained unexpected message type");
 		}
 	}
 
@@ -593,7 +593,7 @@ mod tests {
 				"log contained unexpected message `left`"
 			);
 		} else {
-			assert!(false, "log contained unexpected message type");
+			panic!("log contained unexpected message type");
 		}
 	}
 
@@ -608,7 +608,7 @@ mod tests {
 				"log contained unexpected message `left`"
 			);
 		} else {
-			assert!(false, "log contained unexpected message type");
+			panic!("log contained unexpected message type");
 		}
 	}
 

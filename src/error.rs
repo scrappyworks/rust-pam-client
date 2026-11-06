@@ -346,7 +346,7 @@ mod tests {
 			format!("{}", error),
 			format!("<{}>", (ErrorCode::BAD_ITEM as i32))
 		);
-		assert_eq!(format!("{:?}", &error), format!("{:?}", error.clone()));
+		assert_eq!(format!("{:?}", error), format!("{:?}", error.clone()));
 		assert!(error.message().is_none());
 		let error: ErrorWith<()> = error.into();
 		assert_eq!(io::Error::from(error).kind(), io::ErrorKind::NotFound);

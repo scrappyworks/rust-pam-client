@@ -144,10 +144,7 @@ fn char_ptr_to_str<'a>(ptr: *const c_char) -> Option<&'a str> {
 		None
 	} else {
 		let cstr = unsafe { CStr::from_ptr(ptr) };
-		match cstr.to_str() {
-			Err(_) => None,
-			Ok(s) => Some(s),
-		}
+		cstr.to_str().ok()
 	}
 }
 

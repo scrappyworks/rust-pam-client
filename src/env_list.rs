@@ -92,7 +92,7 @@ impl Eq for EnvItem {}
 impl PartialOrd for EnvItem {
 	#[inline]
 	fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-		PartialOrd::partial_cmp(self.as_cstr(), other.as_cstr())
+		Some(self.cmp(other))
 	}
 }
 

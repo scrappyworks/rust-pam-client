@@ -83,7 +83,7 @@ impl Conversation {
 	}
 
 	/// Lists only errors from the log
-	pub fn errors(&self) -> impl Iterator<Item = &CString> + FusedIterator {
+	pub fn errors(&self) -> impl FusedIterator<Item = &CString> {
 		self.log.iter().filter_map(|x| match x {
 			LogEntry::Info(_) => None,
 			LogEntry::Error(msg) => Some(msg),
@@ -91,7 +91,7 @@ impl Conversation {
 	}
 
 	/// Lists only info messages from the log
-	pub fn infos(&self) -> impl Iterator<Item = &CString> + FusedIterator {
+	pub fn infos(&self) -> impl FusedIterator<Item = &CString> {
 		self.log.iter().filter_map(|x| match x {
 			LogEntry::Info(msg) => Some(msg),
 			LogEntry::Error(_) => None,
@@ -155,7 +155,7 @@ mod tests {
 		assert_eq!(v.len(), 1);
 		let v: std::vec::Vec<&CString> = c.infos().collect();
 		assert_eq!(v.len(), 1);
-		assert!(format!("{:?}", &c).contains("test"));
+		assert!(format!("{:?}", c).contains("test"));
 	}
 
 	#[test]
@@ -173,6 +173,6 @@ mod tests {
 		assert_eq!(v.len(), 1);
 		let v: std::vec::Vec<&CString> = c.infos().collect();
 		assert_eq!(v.len(), 1);
-		assert!(format!("{:?}", &c).contains("test"));
+		assert!(format!("{:?}", c).contains("test"));
 	}
 }
