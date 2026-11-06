@@ -115,11 +115,11 @@ impl ConversationHandler for Conversation {
 	}
 
 	fn text_info(&mut self, msg: &CStr) {
-		eprintln!("{}{}", &self.info_prefix, msg.to_string_lossy());
+		eprintln!("{}{}", self.info_prefix, msg.to_string_lossy());
 	}
 
 	fn error_msg(&mut self, msg: &CStr) {
-		eprintln!("{}{}", &self.error_prefix, msg.to_string_lossy());
+		eprintln!("{}{}", self.error_prefix, msg.to_string_lossy());
 	}
 }
 
@@ -149,6 +149,6 @@ mod tests {
 		c.text_info(&CString::new("test").unwrap());
 		c.error_msg(&CString::new("test2").unwrap());
 
-		assert!(format!("{:?}", &c).contains("ERROR: "));
+		assert!(format!("{:?}", c).contains("ERROR: "));
 	}
 }

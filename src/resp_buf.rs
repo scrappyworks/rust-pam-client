@@ -202,10 +202,10 @@ mod tests {
 
 	fn prepare_test_buffer() -> ResponseBuffer {
 		let mut buffer = ResponseBuffer::new(4).unwrap();
-		buffer.put(0, Some(CString::new("some response").unwrap()));
+		buffer.put(0, Some(c"some response".to_owned()));
 		buffer.put(1, None);
-		buffer.put(2, Some(CString::new("some response").unwrap()));
-		buffer.put(2, Some(CString::new("another response").unwrap()));
+		buffer.put(2, Some(c"some response".to_owned()));
+		buffer.put(2, Some(c"another response".to_owned()));
 		buffer.put_binary(3, 1, &[]);
 		buffer.put_binary(3, 1, &[0, 1, 2]);
 		buffer

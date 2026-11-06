@@ -301,6 +301,12 @@ impl<T: Send + Sync + Debug + 'static> From<ErrorWith<T>> for io::Error {
 	fn from(error: ErrorWith<T>) -> Self {
 		io::Error::new(
 			match error.code {
+				#[cfg(not(any(
+					target_os = "dragonfly",
+					target_os = "freebsd",
+					target_os = "netbsd",
+					target_os = "openbsd"
+				)))]
 				ErrorCode::INCOMPLETE => io::ErrorKind::Interrupted,
 				ErrorCode::BAD_ITEM | ErrorCode::USER_UNKNOWN => io::ErrorKind::NotFound,
 				ErrorCode::CRED_INSUFFICIENT | ErrorCode::PERM_DENIED => {
@@ -346,7 +352,7 @@ mod tests {
 			format!("{}", error),
 			format!("<{}>", (ErrorCode::BAD_ITEM as i32))
 		);
-		assert_eq!(format!("{:?}", &error), format!("{:?}", error.clone()));
+		assert_eq!(format!("{:?}", error), format!("{:?}", error.clone()));
 		assert!(error.message().is_none());
 		let error: ErrorWith<()> = error.into();
 		assert_eq!(io::Error::from(error).kind(), io::ErrorKind::NotFound);

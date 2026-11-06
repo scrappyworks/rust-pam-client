@@ -45,9 +45,7 @@ This includes in detail:
  
 ## Supported Rust versions
 
-The minimum supported Rust toolchain version is Rust **1.46.0**.
-
-Currently tested up to version 1.64.0-nightly.
+The minimum supported Rust toolchain version is Rust **1.84.0**.
 
 ## Platform support
 
