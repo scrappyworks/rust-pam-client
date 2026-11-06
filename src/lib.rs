@@ -221,6 +221,12 @@ pub enum ErrorCode {
 		target_os = "openbsd"
 	)))]
 	CONV_AGAIN = PAM_CONV_AGAIN as isize,
+	#[cfg(not(any(
+		target_os = "dragonfly",
+		target_os = "freebsd",
+		target_os = "netbsd",
+		target_os = "openbsd"
+	)))]
 	INCOMPLETE = PAM_INCOMPLETE as isize,
 	#[cfg(any(
 		target_os = "dragonfly",
@@ -281,6 +287,12 @@ impl ErrorCode {
 				target_os = "openbsd"
 			)))]
 			ErrorCode::CONV_AGAIN => PAM_CONV_AGAIN as c_int,
+			#[cfg(not(any(
+				target_os = "dragonfly",
+				target_os = "freebsd",
+				target_os = "netbsd",
+				target_os = "openbsd"
+			)))]
 			ErrorCode::INCOMPLETE => PAM_INCOMPLETE as c_int,
 			#[cfg(any(
 				target_os = "dragonfly",
@@ -340,6 +352,12 @@ impl ErrorCode {
 				target_os = "openbsd"
 			)))]
 			PAM_CONV_AGAIN => Some(ErrorCode::CONV_AGAIN),
+			#[cfg(not(any(
+				target_os = "dragonfly",
+				target_os = "freebsd",
+				target_os = "netbsd",
+				target_os = "openbsd"
+			)))]
 			PAM_INCOMPLETE => Some(ErrorCode::INCOMPLETE),
 			#[cfg(any(
 				target_os = "dragonfly",

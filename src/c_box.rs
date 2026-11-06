@@ -95,8 +95,8 @@ impl<T> CBox<T> {
 	/// # Errors
 	/// - `BUF_ERR` – Allocation failure or pointer preconditions unmet
 	pub fn try_new_zeroed_slice(len: usize) -> Result<CBox<[MaybeUninit<T>]>> {
-		let maxlen = isize::MAX as usize / mem::size_of::<T>();
 		let size = cmp::max(mem::size_of::<T>(), 1);
+		let maxlen = isize::MAX as usize / size;
 		if size > isize::MAX as usize || len > maxlen {
 			return Err(Self::buf_err());
 		}
@@ -211,7 +211,8 @@ impl<T> CBox<[MaybeUninit<T>]> {
 	/// really are in an initialized state. Calling this when the content is
 	/// not yet fully initialized causes undefined behavior.
 	pub const unsafe fn assume_all_init(self) -> CBox<[T]> {
-		CBox::<[T]>(NonNull::new_unchecked(CBox::into_raw(self) as *mut _))
+		let ptr = CBox::into_raw(self) as *mut [T];
+		CBox::<[T]>(NonNull::new_unchecked(ptr))
 	}
 }
 

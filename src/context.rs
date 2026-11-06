@@ -778,14 +778,14 @@ mod tests {
 			assert_eq!(context.authtok_type().unwrap(), "TEST");
 			context.set_xdisplay(Some(":0")).unwrap();
 			assert_eq!(context.xdisplay().unwrap(), ":0");
-			let xauthname = CString::new("TEST_DATA").unwrap();
+			let xauthname = c"TEST_DATA";
 			let xauthdata = [];
 			let _ = context.xauthdata();
 			context
-				.set_xauthdata(Some((&xauthname, &xauthdata)))
+				.set_xauthdata(Some((xauthname, &xauthdata)))
 				.unwrap();
 			let (resultname, resultdata) = context.xauthdata().unwrap();
-			assert_eq!(resultname, xauthname.as_c_str());
+			assert_eq!(resultname, xauthname);
 			assert_eq!(resultdata, &xauthdata);
 		};
 		// Check accessing the conversation handler
@@ -793,9 +793,7 @@ mod tests {
 			context.conversation_mut() as *mut _ as *const _,
 			context.conversation() as *const _
 		);
-		context
-			.conversation_mut()
-			.text_info(&CString::new("").unwrap());
+		context.conversation_mut().text_info(c"");
 		// Check getting an unaccessible item
 		assert!(context.get_item(pam_sys::PAM_AUTHTOK as c_int).is_err());
 		// Check environment setting/getting
@@ -896,14 +894,12 @@ mod tests {
 		context.set_user(Some("anybody")).unwrap();
 		// Replace conversation handler and drop reference to `handler_a`
 		let (context, _) = context
-			.replace_conversation(
-				&mut handler_b as &mut dyn ConversationHandler
-			)
+			.replace_conversation(&mut handler_b as &mut dyn ConversationHandler)
 			.unwrap();
 
 		// Assert that handler_a is accessible again
 		drop(handler_a);
-		
+
 		// drop context
 		drop(context);
 

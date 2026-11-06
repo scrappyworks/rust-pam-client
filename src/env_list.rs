@@ -159,10 +159,9 @@ unsafe fn count_items<T: ?Sized>(mut ptr: *const *const T) -> usize {
 /// # // mock execve so that the doctest compiles
 /// # pub mod nix { pub mod unistd {
 /// #     use std::convert::Infallible;
-/// #     use std::ffi::{CString, CStr};
+/// #     use std::ffi::CStr;
 /// #     pub fn execve<SA: AsRef<CStr>, SE: AsRef<CStr>>(path: &CStr, args: &[SA], env: &[SE]) -> Result<Infallible, ()> { panic!() }
 /// # } }
-/// # use std::ffi::CString;
 /// # use pam_client2::Context;
 /// # let handler = pam_client2::conv_mock::Conversation::with_credentials("test".to_string(), "test".to_string());
 /// # let mut context = Context::new("dummy", None, handler).unwrap();
@@ -170,8 +169,8 @@ unsafe fn count_items<T: ?Sized>(mut ptr: *const *const T) -> usize {
 ///
 /// // Replace this process with another program in the PAM environment
 /// execve(
-///     &CString::new("/usr/bin/some_program").unwrap(),
-///     &[CString::new("some_program").unwrap()],
+///     c"/usr/bin/some_program",
+///     &[c"some_program"],
 ///     context.envlist().as_ref()
 /// ).expect("replacing the current process failed");
 /// ```

@@ -18,7 +18,6 @@ use pam_sys::PAM_BUF_ERR;
 use pam_sys::{
 	pam_conv as PamConversation, pam_message as PamMessage, pam_response as PamResponse,
 };
-use std::convert::TryInto;
 use std::ffi::{CStr, CString};
 use std::mem::size_of;
 use std::ptr::NonNull;
@@ -63,7 +62,6 @@ const fn map_conv_string(input: CString) -> Option<CString> {
 /// `**PamMessage` as "array of pointers to `PamMessage` structs".
 #[cfg(not(target_os = "solaris"))]
 #[inline]
-#[allow(clippy::cast_sign_loss)]
 fn msg_to_slice<'a>(msg: NonNull<*const PamMessage>, num_msg: usize) -> &'a [&'a PamMessage] {
 	// This is sound, as [&PamMessage] has the same layout as "array of ptrs
 	// to PamMessage structs" and msgs lives at least until we return.
@@ -105,9 +103,9 @@ const fn max_msg_num() -> isize {
 /// and the PAM modules play by the rules.
 const unsafe fn msg_content_as_cstr<'a>(msg: *const c_char) -> &'a CStr {
 	if msg.is_null() {
-		CStr::from_bytes_with_nul_unchecked(b"\0")
+		c""
 	} else {
-		CStr::from_ptr(msg)
+		unsafe { CStr::from_ptr(msg) }
 	}
 }
 
@@ -118,17 +116,21 @@ const unsafe fn msg_content_as_cstr<'a>(msg: *const c_char) -> &'a CStr {
 /// # Safety
 /// This is sound as long as the message type implies a binary message
 /// and the PAM modules play by the rules.
-#[allow(clippy::cast_sign_loss)]
-unsafe fn msg_content_to_bin(msg: &*const c_char) -> (u8, &[u8]) {
+#[cfg(target_os = "linux")]
+unsafe fn msg_content_to_bin<'a>(msg: *const c_char) -> (u8, &'a [u8]) {
 	if msg.is_null() {
 		(0, &[])
 	} else {
 		// Decode length and data
 		// Sound as long as the PAM modules set the length correctly
-		let len = u32::from_be_bytes(*(*msg).cast());
-		let len = len.saturating_sub(5); // Subtract header length
-		let type_ = *msg.add(4) as u8;
-		let data = slice::from_raw_parts(msg.add(5).cast(), len as usize);
+		let msg = msg.cast::<u8>();
+		let len = unsafe { u32::from_be_bytes(*(msg.cast::<[u8; 4]>())) };
+		// Subtract header length
+		let Some(len) = len.checked_sub(5) else {
+			return (0, &[]);
+		};
+		let type_ = unsafe { *msg.add(4) };
+		let data = unsafe { slice::from_raw_parts(msg.add(5), len as usize) };
 		(type_, data)
 	}
 }
@@ -144,30 +146,23 @@ pub(crate) unsafe extern "C" fn pam_converse<T: ConversationHandler>(
 	out_resp: *mut *mut PamResponse,
 	appdata_ptr: *mut c_void,
 ) -> c_int {
-	const MAX_MSG_NUM: isize = max_msg_num();
+	const MAX_MSG_NUM: usize = max_msg_num() as usize;
 
 	// Validate input
-	// XXX: This would be vastly nicer if we bump the Rust edition.
-	let (num_msg, msg, out_resp, appdata_ptr) = match (
-		num_msg.try_into().ok(),
+	let (Some(num_msg), Some(msg), Some(out_resp), Some(appdata_ptr)) = (
+		usize::try_from(num_msg)
+			.ok()
+			.and_then(|n| (n < MAX_MSG_NUM).then_some(n)),
 		NonNull::new(msg),
 		NonNull::new(out_resp),
 		NonNull::new(appdata_ptr),
-	) {
-		(Some(num_msg), Some(msg), Some(out_resp), Some(appdata_ptr))
-			if (num_msg as isize) < MAX_MSG_NUM =>
-		{
-			(num_msg, msg, out_resp, appdata_ptr)
-		}
-		_ => {
-			return PAM_BUF_ERR as c_int;
-		}
+	) else {
+		return PAM_BUF_ERR as c_int;
 	};
 
 	// Extract conversation handler from `appdata_ptr`.
 	// This is sound, as we did the reverse in `into_pam_conv`.
-	// let handler = &mut *(appdata_ptr.cast::<T>());
-	let handler = &mut *appdata_ptr.cast::<T>().as_ptr();
+	let handler = unsafe { &mut *appdata_ptr.cast::<T>().as_ptr() };
 
 	// Prepare response buffer
 	let mut responses = match ResponseBuffer::new(num_msg as isize) {
@@ -184,7 +179,7 @@ pub(crate) unsafe extern "C" fn pam_converse<T: ConversationHandler>(
 			// Special case: experimental binary messages (Linux)
 			#[cfg(target_os = "linux")]
 			pam_sys::PAM_BINARY_PROMPT => {
-				let (type_, data) = msg_content_to_bin(&message.msg);
+				let (type_, data) = unsafe { msg_content_to_bin(message.msg.cast()) };
 				let result = handler.binary_prompt(type_, data);
 				match result {
 					Ok(response) => responses.put_binary(i, response.0, &response.1),
@@ -196,31 +191,31 @@ pub(crate) unsafe extern "C" fn pam_converse<T: ConversationHandler>(
 				// Delegate to the correct handler method based on `msg_style`
 				let result = match message.msg_style as c_int {
 					pam_sys::PAM_PROMPT_ECHO_ON => {
-						let text = msg_content_as_cstr(message.msg.cast());
+						let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
 						handler.prompt_echo_on(text).map(map_conv_string)
 					}
 					pam_sys::PAM_PROMPT_ECHO_OFF => {
-						let text = msg_content_as_cstr(message.msg.cast());
+						let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
 						handler.prompt_echo_off(text).map(map_conv_string)
 					}
 					pam_sys::PAM_TEXT_INFO => {
-						let text = msg_content_as_cstr(message.msg.cast());
+						let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
 						handler.text_info(text);
 						Ok(None)
 					}
 					pam_sys::PAM_ERROR_MSG => {
-						let text = msg_content_as_cstr(message.msg.cast());
+						let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
 						handler.error_msg(text);
 						Ok(None)
 					}
 					#[cfg(target_os = "linux")]
 					pam_sys::PAM_RADIO_TYPE => {
-						let text = msg_content_as_cstr(message.msg.cast());
+						let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
 						handler.radio_prompt(text).map(|b| {
 							if b {
-								CString::new("yes").ok()
+								Some(c"yes".to_owned())
 							} else {
-								CString::new("no").ok()
+								Some(c"no".to_owned())
 							}
 						})
 					}
@@ -238,7 +233,7 @@ pub(crate) unsafe extern "C" fn pam_converse<T: ConversationHandler>(
 
 	// Transfer responses to caller and return.
 	// Sound as long as the PAM modules play by the rules..
-	out_resp.write(responses.into());
+	unsafe { out_resp.write(responses.into()) };
 	PAM_SUCCESS
 }
 
@@ -261,10 +256,10 @@ mod tests {
 		let c_callback = pam_conv.conv.unwrap();
 		let appdata = pam_conv.appdata_ptr;
 
-		let text = CString::new("").unwrap();
+		let text = c"";
 		let mut msg = PamMessage {
 			msg_style: pam_sys::PAM_PROMPT_ECHO_ON as c_int,
-			msg: text.as_ptr(),
+			msg: text.as_ptr().cast_mut(),
 		};
 		let mut msg_ptr = &mut msg as *const _;
 
@@ -434,10 +429,10 @@ mod tests {
 		let c_callback = pam_conv.conv.unwrap();
 		let appdata = pam_conv.appdata_ptr;
 
-		let text = CString::new("").unwrap();
+		let text = c"";
 		let mut msg = PamMessage {
 			msg_style: pam_sys::PAM_PROMPT_ECHO_OFF as c_int,
-			msg: text.as_ptr(),
+			msg: text.as_ptr().cast_mut(),
 		};
 		let mut msg_ptr = &mut msg as *const _;
 
