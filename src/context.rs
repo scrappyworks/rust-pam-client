@@ -417,6 +417,32 @@ impl<ConvT> Context<ConvT> {
 		self.handle
 	}
 
+	/// Ends the PAM transaction explicitly and reports the result of `pam_end`.
+	///
+	/// Calls `pam_end` exactly once with the status of the last PAM operation
+	/// and then releases the conversation handler. [`Drop`] does the same but
+	/// discards the status, so use this method if a failure to finalize the
+	/// transaction must be observed.
+	///
+	/// # Errors
+	/// Returns the error code reported by `pam_end` if it is not `SUCCESS`.
+	/// The context is consumed and the handler released in either case.
+	#[rustversion::attr(since(1.48), doc(alias = "pam_end"))]
+	pub fn end(self) -> Result<()> {
+		// Prevent `Drop` from calling `pam_end` a second time.
+		let this = ManuallyDrop::new(self);
+		let conv = this.conversation_raw();
+		let status = unsafe { pam_end(this.handle.into(), this.last_status.get()) };
+		// The handler must outlive `pam_end`, as modules may still converse.
+		drop(unsafe { Box::from_raw(conv) });
+		match status {
+			PAM_SUCCESS => Ok(()),
+			code => Err(Error::without_handle(
+				ErrorCode::from_repr(code).unwrap_or(ErrorCode::ABORT),
+			)),
+		}
+	}
+
 	/// Internal: Wraps a `ErrorCode` into a `Result` and sets `last_status`.
 	#[inline]
 	pub(crate) fn wrap_pam_return(&self, status: c_int) -> Result<()> {
@@ -750,6 +776,13 @@ unsafe impl<ConvT> Send for Context<ConvT> where ConvT: Send {}
 mod tests {
 	use super::*;
 	use std::ffi::{OsStr, OsString};
+
+	#[test]
+	fn test_end() {
+		let context =
+			Context::new("test", Some("user"), crate::conv_null::Conversation::new()).unwrap();
+		context.end().unwrap();
+	}
 
 	#[test]
 	fn test_basic() {

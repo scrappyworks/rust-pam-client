@@ -186,6 +186,18 @@ impl<T> Debug for ErrorWith<T> {
 pub type Error = ErrorWith<NoPayload>;
 
 impl Error {
+	/// Creates a new [`Error`] for a code reported after the PAM handle was
+	/// released (the message is looked up without a handle).
+	pub(crate) fn without_handle(code: ErrorCode) -> Error {
+		Self {
+			code,
+			msg: char_ptr_to_str(unsafe { pam_strerror(std::ptr::null_mut(), code.repr()) })
+				.unwrap_or("")
+				.into(),
+			payload: None,
+		}
+	}
+
 	/// Creates a new [`Error`].
 	pub(crate) fn new(handle: PamHandle, code: ErrorCode) -> Error {
 		Self::with_payload(handle, code, None)
