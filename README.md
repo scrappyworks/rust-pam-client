@@ -52,6 +52,9 @@ The minimum supported Rust toolchain version is Rust **1.84.0**.
 The `pam-client` crate is currently only tested on Linux, but support is
 implemented for Solaris and OpenPAM-based platforms like NetBSD.
 
+On Linux this fork requires Linux-PAM 1.4 or newer, because the bindings
+reference `pam_start_confdir` (`LIBPAM_1.4`) even if only `Context::new` is used.
+
 ## Stability
 
 This crate follows [semantic versioning](http://semver.org) with the additional
