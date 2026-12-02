@@ -15,9 +15,10 @@ categories = ["authentication", "api-bindings", "os::unix-apis"]
 default = ["cli"]
 cli = ["rpassword"]
 full_test = []
+serde = ["dep:serde", "bitflags/serde"]
 
 [dependencies]
-bitflags = { version="2.11.0", features = ["serde"] }
+bitflags = "2.11.0"
 libc = "0.2"
 zeroize = "1"
 pam-sys2 = "1.0"
