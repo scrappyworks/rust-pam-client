@@ -443,6 +443,28 @@ impl<ConvT> Context<ConvT> {
 		}
 	}
 
+	/// Returns the exact bytes of the `PAM_USER` item.
+	///
+	/// Unlike [`user()`][`Self::user()`] no UTF-8 conversion is applied.
+	/// Returns `None` if the item is not set. The terminating NUL is not
+	/// included.
+	///
+	/// # Errors
+	/// Expected error codes include:
+	/// - `BAD_ITEM` – Unsupported, undefined or inaccessible item
+	/// - `BUF_ERR` – Memory buffer error
+	#[rustversion::attr(since(1.48), doc(alias = "pam_get_item"))]
+	pub fn user_bytes(&self) -> Result<Option<Vec<u8>>> {
+		let ptr = self.get_item(pam_sys::PAM_USER as c_int)?;
+		if ptr.is_null() {
+			return Ok(None);
+		}
+		// Sound: PAM guarantees a NUL-terminated string for string items.
+		Ok(Some(
+			unsafe { CStr::from_ptr(ptr.cast()) }.to_bytes().to_vec(),
+		))
+	}
+
 	/// Internal: Wraps a `ErrorCode` into a `Result` and sets `last_status`.
 	#[inline]
 	pub(crate) fn wrap_pam_return(&self, status: c_int) -> Result<()> {
@@ -776,6 +798,22 @@ unsafe impl<ConvT> Send for Context<ConvT> where ConvT: Send {}
 mod tests {
 	use super::*;
 	use std::ffi::{OsStr, OsString};
+
+	#[test]
+	fn test_user_bytes() {
+		let mut context =
+			Context::new("test", None, crate::conv_null::Conversation::new()).unwrap();
+		assert_eq!(context.user_bytes().unwrap(), None);
+		context.set_user(Some("user")).unwrap();
+		assert_eq!(context.user_bytes().unwrap().as_deref(), Some(&b"user"[..]));
+		// Non-UTF-8 bytes must be returned unchanged.
+		let raw = CString::new(&b"us\xffer\xc3"[..]).unwrap();
+		unsafe { context.set_item(pam_sys::PAM_USER as c_int, raw.as_ptr().cast()) }.unwrap();
+		assert_eq!(
+			context.user_bytes().unwrap().as_deref(),
+			Some(&b"us\xffer\xc3"[..])
+		);
+	}
 
 	#[test]
 	fn test_end() {
