@@ -19,6 +19,7 @@ full_test = []
 [dependencies]
 bitflags = { version="2.11.0", features = ["serde"] }
 libc = "0.2"
+zeroize = "1"
 pam-sys2 = "1.0"
 rustversion = "1.0"
 rpassword = { version="7.4.0", optional=true }

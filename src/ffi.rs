@@ -22,6 +22,7 @@ use std::ffi::{CStr, CString};
 use std::mem::size_of;
 use std::ptr::NonNull;
 use std::slice;
+use zeroize::Zeroize;
 
 /// Wraps `callback` along with [`pam_converse<T>`] for handing to libpam.
 pub(crate) fn into_pam_conv<T: ConversationHandler>(callback: Box<T>) -> PamConversation {
@@ -167,68 +168,81 @@ pub(crate) unsafe extern "C" fn pam_converse<T: ConversationHandler>(
 	// Prepare response buffer
 	let mut responses = match ResponseBuffer::new(num_msg as isize) {
 		Ok(buf) => buf,
-		Err(e) => return e.code().repr(),
+		Err(e) => {
+			return e.code().repr();
+		}
 	};
 
 	// Cast `msg` with `num_msg` to a slice for easy iteration.
 	let messages = msg_to_slice(msg, num_msg);
 
-	// Call conversation handler for each message
-	for (i, message) in messages.iter().enumerate() {
-		match message.msg_style as c_int {
-			// Special case: experimental binary messages (Linux)
-			#[cfg(target_os = "linux")]
-			pam_sys::PAM_BINARY_PROMPT => {
-				let (type_, data) = unsafe { msg_content_to_bin(message.msg.cast()) };
-				let result = handler.binary_prompt(type_, data);
-				match result {
-					Ok(response) => responses.put_binary(i, response.0, &response.1),
-					Err(code) => return code.repr(),
+	// Call conversation handler for each message. On failure `responses` is
+	// dropped, which wipes and frees everything collected so far.
+	let outcome: Result<(), ErrorCode> = (|| {
+		for (i, message) in messages.iter().enumerate() {
+			match message.msg_style as c_int {
+				// Special case: experimental binary messages (Linux)
+				#[cfg(target_os = "linux")]
+				pam_sys::PAM_BINARY_PROMPT => {
+					let (type_, data) = unsafe { msg_content_to_bin(message.msg.cast()) };
+					let result = handler.binary_prompt(type_, data);
+					match result {
+						Ok(mut response) => {
+							responses.put_binary(i, response.0, &response.1);
+							response.1.zeroize();
+						}
+						Err(code) => return Err(code),
+					}
 				}
-			}
-			// All other cases
-			_ => {
-				// Delegate to the correct handler method based on `msg_style`
-				let result = match message.msg_style as c_int {
-					pam_sys::PAM_PROMPT_ECHO_ON => {
-						let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
-						handler.prompt_echo_on(text).map(map_conv_string)
-					}
-					pam_sys::PAM_PROMPT_ECHO_OFF => {
-						let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
-						handler.prompt_echo_off(text).map(map_conv_string)
-					}
-					pam_sys::PAM_TEXT_INFO => {
-						let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
-						handler.text_info(text);
-						Ok(None)
-					}
-					pam_sys::PAM_ERROR_MSG => {
-						let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
-						handler.error_msg(text);
-						Ok(None)
-					}
-					#[cfg(target_os = "linux")]
-					pam_sys::PAM_RADIO_TYPE => {
-						let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
-						handler.radio_prompt(text).map(|b| {
-							if b {
-								Some(c"yes".to_owned())
-							} else {
-								Some(c"no".to_owned())
-							}
-						})
-					}
-					_ => Err(ErrorCode::CONV_ERR),
-				};
+				// All other cases
+				_ => {
+					// Delegate to the correct handler method based on `msg_style`
+					let result = match message.msg_style as c_int {
+						pam_sys::PAM_PROMPT_ECHO_ON => {
+							let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
+							handler.prompt_echo_on(text).map(map_conv_string)
+						}
+						pam_sys::PAM_PROMPT_ECHO_OFF => {
+							let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
+							handler.prompt_echo_off(text).map(map_conv_string)
+						}
+						pam_sys::PAM_TEXT_INFO => {
+							let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
+							handler.text_info(text);
+							Ok(None)
+						}
+						pam_sys::PAM_ERROR_MSG => {
+							let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
+							handler.error_msg(text);
+							Ok(None)
+						}
+						#[cfg(target_os = "linux")]
+						pam_sys::PAM_RADIO_TYPE => {
+							let text = unsafe { msg_content_as_cstr(message.msg.cast()) };
+							handler.radio_prompt(text).map(|b| {
+								if b {
+									Some(c"yes".to_owned())
+								} else {
+									Some(c"no".to_owned())
+								}
+							})
+						}
+						_ => Err(ErrorCode::CONV_ERR),
+					};
 
-				// Process response and bail out on errors
-				match result {
-					Ok(response) => responses.put(i, response),
-					Err(code) => return code.repr(),
+					// Process response and bail out on errors
+					match result {
+						Ok(response) => responses.put(i, response).map_err(|e| e.code())?,
+						Err(code) => return Err(code),
+					}
 				}
 			}
 		}
+		Ok(())
+	})();
+
+	if let Err(code) = outcome {
+		return code.repr();
 	}
 
 	// Transfer responses to caller and return.

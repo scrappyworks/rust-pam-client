@@ -12,10 +12,26 @@ use crate::error::ErrorCode;
 use crate::Result;
 
 use crate::c_box::CBox;
-use libc::{free, strdup};
+use libc::{c_void, free, strdup};
 use pam_sys::pam_response as PamResponse;
 use std::ffi::CString;
 use std::{mem, ptr, slice};
+use zeroize::Zeroize;
+
+#[cfg(test)]
+thread_local! {
+	/// Test seam: makes the next `strdup` in [`ResponseBuffer::put`] "fail".
+	pub(crate) static FAIL_STRDUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Overwrites `len` bytes at `ptr` with volatile writes and frees the block.
+///
+/// # Safety
+/// `ptr` must point to a live `malloc`ed block of at least `len` bytes.
+unsafe fn wipe_and_free(ptr: *mut c_void, len: usize) {
+	unsafe { slice::from_raw_parts_mut(ptr.cast::<u8>(), len) }.zeroize();
+	unsafe { free(ptr) };
+}
 
 /// Reasonably safe fixed-length buffer for PAM conversation responses.
 ///
@@ -25,6 +41,22 @@ use std::{mem, ptr, slice};
 #[derive(Debug)]
 pub(crate) struct ResponseBuffer {
 	items: CBox<[PamResponse]>,
+	/// Allocation size in bytes of each slot's `resp` (string incl. NUL, or
+	/// binary incl. 5 byte header), used to wipe before freeing.
+	sizes: Vec<usize>,
+}
+
+impl ResponseBuffer {
+	/// Wipes and frees the response in slot `index`, if any.
+	fn clear_slot(&mut self, index: usize) {
+		let dest = &mut self.items[index];
+		if !dest.resp.is_null() {
+			// Sound: the slot was filled by `put`/`put_binary` with a block of `sizes[index]` bytes.
+			unsafe { wipe_and_free(dest.resp.cast(), self.sizes[index]) };
+			dest.resp = ptr::null_mut();
+		}
+		self.sizes[index] = 0;
+	}
 }
 
 impl ResponseBuffer {
@@ -41,6 +73,7 @@ impl ResponseBuffer {
 				let buffer = CBox::<PamResponse>::try_new_zeroed_slice(len as usize)?;
 				Ok(Self {
 					items: unsafe { buffer.assume_all_init() },
+					sizes: vec![0; len as usize],
 				})
 			}
 			_ => Err(ErrorCode::BUF_ERR.into()),
@@ -68,41 +101,52 @@ impl ResponseBuffer {
 
 	/// Puts a response at the specified index slot.
 	///
-	/// If the slot was already filled, the previous response will be lost.
+	/// If the slot was already filled, the previous response is wiped and
+	/// freed. The `CString` is wiped after copying.
+	///
+	/// # Errors
+	/// Returns `Err(BUF_ERR)` if the copy could not be allocated. The slot is
+	/// left empty in that case.
 	///
 	/// # Panics
 	/// Panics if the index is out of range.
 	#[inline]
-	pub fn put(&mut self, index: usize, response: Option<CString>) {
+	pub fn put(&mut self, index: usize, response: Option<CString>) -> Result<()> {
 		assert!(index < self.items.len());
-		// Sound because of the bounds check above and because zeroed memory
-		// is a valid representation for the contained structs.
-		let dest = &mut self.items[index];
+		self.clear_slot(index);
 
-		// Free the old string if there was already one in this slot
-		if !dest.resp.is_null() {
-			unsafe { free(dest.resp.cast()) };
+		let Some(text) = response else {
+			return Ok(());
+		};
+		// Copy the string so that the pointer can be deallocated with `free()`.
+		// `CString::as_ptr()` points to a valid NUL-terminated string.
+		let mut bytes = text.into_bytes_with_nul();
+		let copy = unsafe { strdup(bytes.as_ptr().cast()) };
+		#[cfg(test)]
+		let copy = if FAIL_STRDUP.with(std::cell::Cell::get) {
+			if !copy.is_null() {
+				unsafe { wipe_and_free(copy.cast(), bytes.len()) };
+			}
+			ptr::null_mut()
+		} else {
+			copy
+		};
+		let size = bytes.len();
+		bytes.zeroize();
+		if copy.is_null() {
+			return Err(ErrorCode::BUF_ERR.into());
 		}
-
-		// Copy the string into the struct, so that the resulting pointer can
-		// be deallocated with `free()`. The use of `strdup` should be sound
-		// here, because `CString::as_ptr()` guarantees to point to a valid
-		// NULL-terminated string.
-		*dest = match response {
-			Some(text) => PamResponse {
-				resp: unsafe { strdup(text.as_ptr()) },
-				resp_retcode: 0,
-			},
-			None => PamResponse {
-				resp: ptr::null_mut(),
-				resp_retcode: 0,
-			},
-		}
+		self.items[index] = PamResponse {
+			resp: copy,
+			resp_retcode: 0,
+		};
+		self.sizes[index] = size;
+		Ok(())
 	}
 
 	/// Puts a binary response at the specified index slot. (Linux specific, experimental)
 	///
-	/// If the slot was already filled, the previous response will be lost.
+	/// If the slot was already filled, the previous response is wiped and freed.
 	///
 	/// The data is kept in a pseudo-struct `{length: u32, type: u8, data: [u8]}`
 	/// in network byte order.
@@ -116,14 +160,8 @@ impl ResponseBuffer {
 		assert!(index < self.items.len());
 		let len = response.len() + 5;
 		assert!(len <= u32::MAX as usize);
-		// Sound because of the bounds check above and because zeroed memory
-		// is a valid representation for the contained structs.
-		let dest = &mut self.items[index];
-
-		// Free the old string if there was already one in this slot
-		if !dest.resp.is_null() {
-			unsafe { free(dest.resp.cast()) };
-		}
+		// Wipe and free the old response if there was already one in this slot
+		self.clear_slot(index);
 
 		// Copy the data into a buffer that can be deallocated with `free()`.
 		// Sound because zeroed memory is a valid representation for `u8`.
@@ -131,10 +169,11 @@ impl ResponseBuffer {
 		buffer[0..4].copy_from_slice(&(len as u32).to_be_bytes());
 		buffer[4] = response_type;
 		buffer[5..].copy_from_slice(response);
-		*dest = PamResponse {
+		self.items[index] = PamResponse {
 			resp: CBox::into_raw_unsized(buffer).cast(),
 			resp_retcode: 0,
 		};
+		self.sizes[index] = len;
 	}
 }
 
@@ -176,6 +215,7 @@ impl<'a> IntoIterator for &'a ResponseBuffer {
 impl From<ResponseBuffer> for *mut PamResponse {
 	fn from(mut buf: ResponseBuffer) -> Self {
 		let result = (buf.items.as_mut() as *mut [PamResponse]).cast();
+		drop(mem::take(&mut buf.sizes));
 		mem::forget(buf);
 		result
 	}
@@ -187,11 +227,8 @@ impl From<ResponseBuffer> for *mut PamResponse {
 /// was not moved to a PAM module.
 impl Drop for ResponseBuffer {
 	fn drop(&mut self) {
-		for item in self.items.iter_mut() {
-			if !item.resp.is_null() {
-				unsafe { free(item.resp.cast()) };
-				item.resp = ptr::null_mut();
-			}
+		for index in 0..self.items.len() {
+			self.clear_slot(index);
 		}
 	}
 }
@@ -202,10 +239,10 @@ mod tests {
 
 	fn prepare_test_buffer() -> ResponseBuffer {
 		let mut buffer = ResponseBuffer::new(4).unwrap();
-		buffer.put(0, Some(c"some response".to_owned()));
-		buffer.put(1, None);
-		buffer.put(2, Some(c"some response".to_owned()));
-		buffer.put(2, Some(c"another response".to_owned()));
+		buffer.put(0, Some(c"some response".to_owned())).unwrap();
+		buffer.put(1, None).unwrap();
+		buffer.put(2, Some(c"some response".to_owned())).unwrap();
+		buffer.put(2, Some(c"another response".to_owned())).unwrap();
 		buffer.put_binary(3, 1, &[]);
 		buffer.put_binary(3, 1, &[0, 1, 2]);
 		buffer
@@ -243,5 +280,24 @@ mod tests {
 		assert_eq!(buffer[0].resp_retcode, 0);
 		assert!(buffer[1].resp.is_null());
 		assert!(!buffer[2].resp.is_null());
+	}
+
+	#[test]
+	fn test_put_alloc_failure() {
+		let mut buffer = ResponseBuffer::new(2).unwrap();
+		buffer.put(0, Some(c"old".to_owned())).unwrap();
+		FAIL_STRDUP.with(|f| f.set(true));
+		let result = buffer.put(0, Some(c"secret".to_owned()));
+		FAIL_STRDUP.with(|f| f.set(false));
+		assert_eq!(result.unwrap_err().code(), ErrorCode::BUF_ERR);
+		// The old response was released and the slot stays empty.
+		assert!(buffer[0].resp.is_null());
+		assert_eq!(buffer.sizes[0], 0);
+	}
+
+	#[test]
+	fn test_sizes_tracked() {
+		let buffer = prepare_test_buffer();
+		assert_eq!(buffer.sizes, [14, 0, 17, 8]);
 	}
 }
