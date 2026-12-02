@@ -149,21 +149,26 @@ pub(crate) unsafe extern "C" fn pam_converse<T: ConversationHandler>(
 ) -> c_int {
 	const MAX_MSG_NUM: usize = max_msg_num() as usize;
 
-	// Validate input
-	let (Some(num_msg), Some(msg), Some(out_resp), Some(appdata_ptr)) = (
-		usize::try_from(num_msg)
-			.ok()
-			.and_then(|n| (n < MAX_MSG_NUM).then_some(n)),
-		NonNull::new(msg),
-		NonNull::new(out_resp),
-		NonNull::new(appdata_ptr),
-	) else {
+	// Without a handler there is nobody to notify.
+	let Some(appdata_ptr) = NonNull::new(appdata_ptr) else {
 		return PAM_BUF_ERR as c_int;
 	};
 
 	// Extract conversation handler from `appdata_ptr`.
 	// This is sound, as we did the reverse in `into_pam_conv`.
 	let handler = unsafe { &mut *appdata_ptr.cast::<T>().as_ptr() };
+
+	// Validate the remaining input
+	let (Some(num_msg), Some(msg), Some(out_resp)) = (
+		usize::try_from(num_msg)
+			.ok()
+			.and_then(|n| (n < MAX_MSG_NUM).then_some(n)),
+		NonNull::new(msg),
+		NonNull::new(out_resp),
+	) else {
+		handler.conversation_failed();
+		return PAM_BUF_ERR as c_int;
+	};
 
 	// Prepare response buffer
 	let mut responses = match ResponseBuffer::new(num_msg as isize) {
@@ -714,6 +719,28 @@ mod tests {
 		assert_eq!(code, ErrorCode::CONV_ERR.repr());
 		assert_eq!(failed, 1);
 		assert!(!out, "no responses may be handed to PAM on failure");
+	}
+
+	#[test]
+	fn test_failed_on_invalid_arguments() {
+		let pam_conv = into_pam_conv(Box::new(Recorder {
+			failed: 0,
+			fail_echo_off: false,
+		}));
+		let c_callback = pam_conv.conv.unwrap();
+		let mut responses: *mut PamResponse = ptr::null_mut();
+		// Null `msg`, negative count, null `out_resp`
+		let code = unsafe { c_callback(1, ptr::null_mut(), &mut responses, pam_conv.appdata_ptr) };
+		assert_eq!(code, ErrorCode::BUF_ERR.repr());
+		let code = unsafe { c_callback(-1, ptr::null_mut(), &mut responses, pam_conv.appdata_ptr) };
+		assert_eq!(code, ErrorCode::BUF_ERR.repr());
+		let code = unsafe { c_callback(1, ptr::null_mut(), ptr::null_mut(), pam_conv.appdata_ptr) };
+		assert_eq!(code, ErrorCode::BUF_ERR.repr());
+		// Null appdata: no handler to notify, must not crash
+		let code = unsafe { c_callback(1, ptr::null_mut(), &mut responses, ptr::null_mut()) };
+		assert_eq!(code, ErrorCode::BUF_ERR.repr());
+		let handler = unsafe { Box::from_raw(from_pam_conv::<Recorder>(&pam_conv)) };
+		assert_eq!(handler.failed, 3);
 	}
 
 	#[test]
