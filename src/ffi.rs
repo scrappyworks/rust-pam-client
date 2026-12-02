@@ -22,7 +22,6 @@ use std::ffi::{CStr, CString};
 use std::mem::size_of;
 use std::ptr::NonNull;
 use std::slice;
-use zeroize::Zeroize;
 
 /// Wraps `callback` along with [`pam_converse<T>`] for handing to libpam.
 pub(crate) fn into_pam_conv<T: ConversationHandler>(callback: Box<T>) -> PamConversation {
@@ -193,9 +192,12 @@ pub(crate) unsafe extern "C" fn pam_converse<T: ConversationHandler>(
 					let (type_, data) = unsafe { msg_content_to_bin(message.msg.cast()) };
 					let result = handler.binary_prompt(type_, data);
 					match result {
-						Ok(mut response) => {
-							responses.put_binary(i, response.0, &response.1);
-							response.1.zeroize();
+						Ok((response_type, data)) => {
+							// Wipe the reply on every path, including errors.
+							let data = zeroize::Zeroizing::new(data);
+							responses
+								.put_binary(i, response_type, &data)
+								.map_err(|e| e.code())?;
 						}
 						Err(code) => return Err(code),
 					}

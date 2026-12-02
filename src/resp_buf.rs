@@ -70,10 +70,16 @@ impl ResponseBuffer {
 		match len {
 			1..=isize::MAX => {
 				#[allow(clippy::cast_sign_loss)]
-				let buffer = CBox::<PamResponse>::try_new_zeroed_slice(len as usize)?;
+				let len = len as usize;
+				let mut sizes = Vec::new();
+				sizes
+					.try_reserve_exact(len)
+					.map_err(|_| crate::Error::from(ErrorCode::BUF_ERR))?;
+				sizes.resize(len, 0);
+				let buffer = CBox::<PamResponse>::try_new_zeroed_slice(len)?;
 				Ok(Self {
 					items: unsafe { buffer.assume_all_init() },
-					sizes: vec![0; len as usize],
+					sizes,
 				})
 			}
 			_ => Err(ErrorCode::BUF_ERR.into()),
@@ -151,22 +157,23 @@ impl ResponseBuffer {
 	/// The data is kept in a pseudo-struct `{length: u32, type: u8, data: [u8]}`
 	/// in network byte order.
 	///
+	/// # Errors
+	/// Returns `Err(BUF_ERR)` if the response is too large for the length
+	/// header or memory could not be allocated. The slot is left empty.
+	///
 	/// # Panics
-	/// Panics if the index is out of range, memory could not be allocated
-	/// or the length of the response exceeds `u32::MAX - 5`.
+	/// Panics if the index is out of range.
 	#[inline]
-	#[allow(clippy::cast_possible_truncation)]
-	pub fn put_binary(&mut self, index: usize, response_type: u8, response: &[u8]) {
+	pub fn put_binary(&mut self, index: usize, response_type: u8, response: &[u8]) -> Result<()> {
 		assert!(index < self.items.len());
-		let len = response.len() + 5;
-		assert!(len <= u32::MAX as usize);
+		let (len, header) = binary_len(response.len())?;
 		// Wipe and free the old response if there was already one in this slot
 		self.clear_slot(index);
 
 		// Copy the data into a buffer that can be deallocated with `free()`.
 		// Sound because zeroed memory is a valid representation for `u8`.
-		let mut buffer = unsafe { CBox::<u8>::new_zeroed_slice(len).assume_all_init() };
-		buffer[0..4].copy_from_slice(&(len as u32).to_be_bytes());
+		let mut buffer = unsafe { CBox::<u8>::try_new_zeroed_slice(len)?.assume_all_init() };
+		buffer[0..4].copy_from_slice(&header);
 		buffer[4] = response_type;
 		buffer[5..].copy_from_slice(response);
 		self.items[index] = PamResponse {
@@ -174,7 +181,17 @@ impl ResponseBuffer {
 			resp_retcode: 0,
 		};
 		self.sizes[index] = len;
+		Ok(())
 	}
+}
+
+/// Returns the total size and the BE length header of a binary response with
+/// `data_len` payload bytes, or `Err(BUF_ERR)` if it does not fit in a `u32`.
+fn binary_len(data_len: usize) -> Result<(usize, [u8; 4])> {
+	data_len
+		.checked_add(5)
+		.and_then(|len| Some((len, u32::try_from(len).ok()?.to_be_bytes())))
+		.ok_or_else(|| ErrorCode::BUF_ERR.into())
 }
 
 /// Provides read access using `buffer[index]` for convenience and debugging
@@ -243,8 +260,8 @@ mod tests {
 		buffer.put(1, None).unwrap();
 		buffer.put(2, Some(c"some response".to_owned())).unwrap();
 		buffer.put(2, Some(c"another response".to_owned())).unwrap();
-		buffer.put_binary(3, 1, &[]);
-		buffer.put_binary(3, 1, &[0, 1, 2]);
+		buffer.put_binary(3, 1, &[]).unwrap();
+		buffer.put_binary(3, 1, &[0, 1, 2]).unwrap();
 		buffer
 	}
 
@@ -293,6 +310,14 @@ mod tests {
 		// The old response was released and the slot stays empty.
 		assert!(buffer[0].resp.is_null());
 		assert_eq!(buffer.sizes[0], 0);
+	}
+
+	#[test]
+	fn test_binary_len_limits() {
+		assert_eq!(binary_len(0).unwrap(), (5, [0, 0, 0, 5]));
+		assert!(binary_len(u32::MAX as usize - 5).is_ok());
+		assert!(binary_len(u32::MAX as usize - 4).is_err());
+		assert!(binary_len(usize::MAX).is_err());
 	}
 
 	#[test]
