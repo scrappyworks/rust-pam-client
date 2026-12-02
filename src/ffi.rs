@@ -72,7 +72,7 @@ fn msg_to_slice<'a>(msg: NonNull<*const PamMessage>, num_msg: usize) -> &'a [*co
 /// Resolves one entry of the message array, `None` for a null entry.
 #[cfg(not(target_os = "solaris"))]
 #[inline]
-fn msg_entry<'a>(entry: &'a *const PamMessage) -> Option<&'a PamMessage> {
+fn msg_entry(entry: &*const PamMessage) -> Option<&PamMessage> {
 	// Sound for non-null entries: PAM keeps each message alive until we return.
 	unsafe { entry.as_ref() }
 }
