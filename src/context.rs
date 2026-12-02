@@ -178,9 +178,16 @@ where
 	/// `<confdir>/other`; neither `/etc/pam.d` nor `/etc/pam.conf` are
 	/// consulted.
 	///
+	/// `confdir` must be a trusted directory: its contents, anything it
+	/// includes and any symlinks in it are followed by PAM.
+	///
+	/// Requires Linux-PAM 1.4 or newer. Note that the whole crate links
+	/// `pam_start_confdir@LIBPAM_1.4`, so this requirement applies even to
+	/// [`new()`][`Self::new()`] when this crate is built for Linux.
+	///
 	/// # Errors
-	/// As for [`new()`][`Self::new()`]; a NUL byte in `confdir` yields
-	/// `ErrorCode::BUF_ERR`.
+	/// As for [`new()`][`Self::new()`]. An empty or NUL-containing `confdir`
+	/// and a `service` containing `/` yield `ErrorCode::BUF_ERR`.
 	#[cfg(target_os = "linux")]
 	#[rustversion::attr(since(1.48), doc(alias = "pam_start_confdir"))]
 	pub fn new_in_confdir(
@@ -189,6 +196,10 @@ where
 		conversation: ConvT,
 		confdir: &std::path::Path,
 	) -> Result<Self> {
+		// Linux-PAM would otherwise open paths outside of `confdir`.
+		if confdir.as_os_str().is_empty() || service.contains('/') {
+			return Err(ErrorCode::BUF_ERR.into());
+		}
 		Self::start(service, username, Box::new(conversation), Some(confdir))
 	}
 
@@ -894,11 +905,37 @@ mod tests {
 		}
 	}
 
+	/// Creates a fresh directory (mode 0700) with a random name; fails if it exists.
+	#[cfg(target_os = "linux")]
+	fn private_temp_dir() -> std::path::PathBuf {
+		use std::io::Read;
+		use std::os::unix::fs::DirBuilderExt;
+		let mut rnd = [0u8; 8];
+		std::fs::File::open("/dev/urandom")
+			.unwrap()
+			.read_exact(&mut rnd)
+			.unwrap();
+		let name: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+		let dir = std::env::temp_dir().join(format!("pamc-confdir-{name}"));
+		std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+		dir
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn test_new_in_confdir_rejects_bad_paths() {
+		let conv = || crate::conv_null::Conversation::new();
+		let dir = std::path::Path::new("/nonexistent");
+		let e = Context::new_in_confdir("x", None, conv(), std::path::Path::new("")).err();
+		assert_eq!(e.unwrap().code(), ErrorCode::BUF_ERR);
+		let e = Context::new_in_confdir("../x", None, conv(), dir).err();
+		assert_eq!(e.unwrap().code(), ErrorCode::BUF_ERR);
+	}
+
 	#[cfg(target_os = "linux")]
 	#[test]
 	fn test_new_in_confdir() {
-		let dir = std::env::temp_dir().join(format!("pamc-confdir-{}", std::process::id()));
-		std::fs::create_dir_all(&dir).unwrap();
+		let dir = private_temp_dir();
 		std::fs::write(
 			dir.join("skorupa-test"),
 			"auth required pam_permit.so\naccount required pam_permit.so\n",
