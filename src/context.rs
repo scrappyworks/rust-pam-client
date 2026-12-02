@@ -168,12 +168,52 @@ where
 		username: Option<&str>,
 		boxed_conv: Box<ConvT>,
 	) -> Result<Self> {
+		Self::start(service, username, boxed_conv, None)
+	}
+
+	/// Creates a PAM context like [`new()`][`Self::new()`], but reads the
+	/// PAM configuration from `confdir` (Linux-PAM only).
+	///
+	/// Linux-PAM then reads only `<confdir>/<service>` and falls back only to
+	/// `<confdir>/other`; neither `/etc/pam.d` nor `/etc/pam.conf` are
+	/// consulted.
+	///
+	/// # Errors
+	/// As for [`new()`][`Self::new()`]; a NUL byte in `confdir` yields
+	/// `ErrorCode::BUF_ERR`.
+	#[cfg(target_os = "linux")]
+	#[rustversion::attr(since(1.48), doc(alias = "pam_start_confdir"))]
+	pub fn new_in_confdir(
+		service: &str,
+		username: Option<&str>,
+		conversation: ConvT,
+		confdir: &std::path::Path,
+	) -> Result<Self> {
+		Self::start(service, username, Box::new(conversation), Some(confdir))
+	}
+
+	/// Shared construction: starts the transaction and takes ownership of
+	/// the handler (reclaiming it on every failure).
+	fn start(
+		service: &str,
+		username: Option<&str>,
+		boxed_conv: Box<ConvT>,
+		confdir: Option<&std::path::Path>,
+	) -> Result<Self> {
 		let mut handle: *mut RawPamHandle = ptr::null_mut();
 
 		let c_service = CString::new(service).map_err(|_| Error::from(ErrorCode::BUF_ERR))?;
 		let c_username = match username {
 			None => None,
 			Some(name) => Some(CString::new(name).map_err(|_| Error::from(ErrorCode::BUF_ERR))?),
+		};
+
+		let c_confdir = match confdir {
+			None => None,
+			Some(dir) => Some(
+				CString::new(dir.as_os_str().as_bytes())
+					.map_err(|_| Error::from(ErrorCode::BUF_ERR))?,
+			),
 		};
 
 		// Create callback struct for C code
@@ -183,14 +223,21 @@ where
 		let conv_ptr = from_pam_conv::<ConvT>(&pam_conv);
 
 		// Start the PAM context
-		match unsafe {
-			pam_start(
-				c_service.as_ptr(),
-				c_username.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
-				&pam_conv,
-				&mut handle,
-			)
-		} {
+		let c_user_ptr = c_username.as_ref().map_or(ptr::null(), |s| s.as_ptr());
+		let status = match &c_confdir {
+			#[cfg(target_os = "linux")]
+			Some(dir) => unsafe {
+				pam_sys::pam_start_confdir(
+					c_service.as_ptr(),
+					c_user_ptr,
+					&pam_conv,
+					dir.as_ptr(),
+					&mut handle,
+				)
+			},
+			_ => unsafe { pam_start(c_service.as_ptr(), c_user_ptr, &pam_conv, &mut handle) },
+		};
+		match status {
 			PAM_SUCCESS => {
 				// A null pointer should never happen on PAM_SUCCESS, but we need to check to make sure.
 				// Safety: The handle came from `pam_start` so it must be valid.
@@ -807,6 +854,7 @@ unsafe impl<ConvT> Send for Context<ConvT> where ConvT: Send {}
 mod tests {
 	use super::*;
 	use std::ffi::{OsStr, OsString};
+	use std::os::unix::ffi::OsStrExt;
 
 	#[test]
 	fn test_user_bytes() {
@@ -844,6 +892,37 @@ mod tests {
 				drop(context);
 			}
 		}
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn test_new_in_confdir() {
+		let dir = std::env::temp_dir().join(format!("pamc-confdir-{}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		std::fs::write(
+			dir.join("skorupa-test"),
+			"auth required pam_permit.so\naccount required pam_permit.so\n",
+		)
+		.unwrap();
+		let mut context = Context::new_in_confdir(
+			"skorupa-test",
+			Some("user"),
+			crate::conv_null::Conversation::new(),
+			&dir,
+		)
+		.unwrap();
+		assert_eq!(context.user().unwrap(), "user");
+		// Only assert the outcome if pam_permit is resolvable on this host.
+		if context.authenticate(Flag::NONE).is_ok() {
+			context.end().unwrap();
+		}
+		// NUL in the directory is rejected.
+		let bad = std::path::Path::new(OsStr::from_bytes(b"a\0b"));
+		let err = Context::new_in_confdir("x", None, crate::conv_null::Conversation::new(), bad)
+			.err()
+			.unwrap();
+		assert_eq!(err.code(), ErrorCode::BUF_ERR);
+		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
 	#[test]
