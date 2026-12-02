@@ -70,10 +70,13 @@ fn msg_to_slice<'a>(msg: NonNull<*const PamMessage>, num_msg: usize) -> &'a [*co
 }
 
 /// Resolves one entry of the message array, `None` for a null entry.
+///
+/// # Safety
+/// A non-null `entry` must point to a `PamMessage` that stays valid for the
+/// returned lifetime.
 #[cfg(not(target_os = "solaris"))]
 #[inline]
-fn msg_entry(entry: &*const PamMessage) -> Option<&PamMessage> {
-	// Sound for non-null entries: PAM keeps each message alive until we return.
+unsafe fn msg_entry(entry: &*const PamMessage) -> Option<&PamMessage> {
 	unsafe { entry.as_ref() }
 }
 
@@ -92,7 +95,10 @@ fn msg_to_slice<'a>(msg: NonNull<*const PamMessage>, num_msg: usize) -> &'a [Pam
 /// Resolves one entry of the message array; entries cannot be null here.
 #[cfg(target_os = "solaris")]
 #[inline]
-const fn msg_entry(entry: &PamMessage) -> Option<&PamMessage> {
+///
+/// # Safety
+/// `entry` is a valid reference, so this is always sound.
+const unsafe fn msg_entry(entry: &PamMessage) -> Option<&PamMessage> {
 	Some(entry)
 }
 
@@ -202,7 +208,8 @@ pub(crate) unsafe extern "C" fn pam_converse<T: ConversationHandler>(
 	let outcome: Result<(), ErrorCode> = (|| {
 		for (i, entry) in messages.iter().enumerate() {
 			// A null entry is a broken module: refuse the conversation.
-			let Some(message) = msg_entry(entry) else {
+			// Sound: PAM keeps every message alive until the callback returns.
+			let Some(message) = (unsafe { msg_entry(entry) }) else {
 				return Err(ErrorCode::CONV_ERR);
 			};
 			match message.msg_style as c_int {
