@@ -19,7 +19,6 @@ extern crate pam_sys2 as pam_sys;
 use crate::{ExtResult, Flag, Result, PAM_SUCCESS};
 
 use libc::{c_char, c_int, c_void};
-use pam_sys::pam_conv as PamConversation;
 use pam_sys::pam_handle_t as RawPamHandle;
 use pam_sys::{
 	pam_acct_mgmt, pam_authenticate, pam_chauthtok, pam_close_session, pam_end, pam_get_item,
@@ -120,6 +119,12 @@ struct XAuthData {
 pub struct Context<ConvT> {
 	handle: PamHandle,
 	last_status: Cell<c_int>,
+	/// The handler installed by us, owned by this context.
+	///
+	/// Originates from `Box::into_raw()` and is kept here instead of being
+	/// read back from the mutable `PAM_CONV` item, which PAM modules may
+	/// replace.
+	conv: NonNull<ConvT>,
 	_conversation: PhantomData<ConvT>,
 }
 
@@ -174,6 +179,9 @@ where
 		// Create callback struct for C code
 		let pam_conv = into_pam_conv(boxed_conv);
 
+		// Keep the handler pointer; it stays valid until we free it.
+		let conv_ptr = from_pam_conv::<ConvT>(&pam_conv);
+
 		// Start the PAM context
 		match unsafe {
 			pam_start(
@@ -186,20 +194,29 @@ where
 			PAM_SUCCESS => {
 				// A null pointer should never happen on PAM_SUCCESS, but we need to check to make sure.
 				// Safety: The handle came from `pam_start` so it must be valid.
-				let handle = unsafe { PamHandle::new(handle) }
-					.ok_or_else(|| Error::from(ErrorCode::ABORT))?;
+				let Some(handle) = (unsafe { PamHandle::new(handle) }) else {
+					// No usable handle: we still own the handler.
+					drop(unsafe { Box::from_raw(conv_ptr) });
+					return Err(Error::from(ErrorCode::ABORT));
+				};
 				let mut result = Self {
 					handle,
 					last_status: Cell::new(PAM_SUCCESS),
+					// Sound: `into_pam_conv` produced a non-null pointer.
+					conv: unsafe { NonNull::new_unchecked(conv_ptr) },
 					_conversation: PhantomData,
 				};
 				// Initialize the conversation handler
 				result.conversation_mut().init(username);
 				Ok(result)
 			}
-			code => Err(ErrorCode::from_repr(code)
-				.unwrap_or(ErrorCode::ABORT)
-				.into()),
+			code => {
+				// `pam_start` failed and did not take the handler; reclaim it.
+				drop(unsafe { Box::from_raw(conv_ptr) });
+				Err(ErrorCode::from_repr(code)
+					.unwrap_or(ErrorCode::ABORT)
+					.into())
+			}
 		}
 	}
 
@@ -431,10 +448,7 @@ impl<ConvT> Context<ConvT> {
 	pub fn end(self) -> Result<()> {
 		// Prevent `Drop` from calling `pam_end` a second time.
 		let this = ManuallyDrop::new(self);
-		let conv = this.conversation_raw();
-		let status = unsafe { pam_end(this.handle.into(), this.last_status.get()) };
-		// The handler must outlive `pam_end`, as modules may still converse.
-		drop(unsafe { Box::from_raw(conv) });
+		let status = unsafe { this.teardown() };
 		match status {
 			PAM_SUCCESS => Ok(()),
 			code => Err(Error::without_handle(
@@ -518,28 +532,21 @@ impl<ConvT> Context<ConvT> {
 		self.wrap_pam_return(pam_set_item(self.handle().into(), item_type, value))
 	}
 
-	/// Returns a pointer to the raw conversation handler
+	/// Ends the transaction with the last recorded status and frees the
+	/// handler afterwards. Returns the status of `pam_end`.
 	///
-	/// # Panics
-	/// May panic if the type of the handler isn't `ConvT` or if somehow
-	/// extracting the handler from the PAM handle fails.
-	#[inline]
-	fn conversation_raw(&self) -> *mut ConvT {
-		let ptr = self
-			.get_item(pam_sys::PAM_CONV as c_int)
-			.expect("Extracting the conversation handler should never fail")
-			.cast::<PamConversation>();
-		unsafe {
-			from_pam_conv(
-				ptr.as_ref()
-					.expect("Invalid state: conversation handler should never be null"),
-			)
-		}
+	/// # Safety
+	/// Must be called at most once; the context must not be used afterwards.
+	unsafe fn teardown(&self) -> c_int {
+		let status = unsafe { pam_end(self.handle.into(), self.last_status.get()) };
+		// The handler must outlive `pam_end`, as modules may still converse.
+		drop(unsafe { Box::from_raw(self.conv.as_ptr()) });
+		status
 	}
 
 	/// Returns a reference to the conversation handler.
 	pub fn conversation(&self) -> &ConvT {
-		let ptr: *const ConvT = self.conversation_raw();
+		let ptr: *const ConvT = self.conv.as_ptr();
 		// Safety: the conversation handler is only set by `from_boxed_conv()` or `replace_handler()`
 		// and these maintain that the installed handler is valid and of the correct type.
 		unsafe { &*ptr }
@@ -547,7 +554,7 @@ impl<ConvT> Context<ConvT> {
 
 	/// Returns a mutable reference to the conversation handler.
 	pub fn conversation_mut(&mut self) -> &mut ConvT {
-		let ptr = self.conversation_raw();
+		let ptr = self.conv.as_ptr();
 		// Safety: the conversation handler is only set by `from_boxed_conv()` or `replace_handler()`
 		// and these maintain that the installed handler is valid and of the correct type.
 		unsafe { &mut *ptr }
@@ -741,10 +748,11 @@ impl<ConvT> Context<ConvT> {
 			}
 		};
 		// Get pointer to old handler
-		let old_handler_ptr = self.conversation_raw();
+		let old_handler_ptr = self.conv.as_ptr();
 
 		// Swap handler
 		let pam_conv = into_pam_conv(new_handler);
+		let new_ptr = from_pam_conv::<T>(&pam_conv);
 		if let Err(e) = unsafe {
 			self.set_item(
 				pam_sys::PAM_CONV as c_int,
@@ -767,6 +775,8 @@ impl<ConvT> Context<ConvT> {
 			let mut context = Context::<T> {
 				handle: old.handle,
 				last_status: Cell::new(old.last_status.replace(PAM_SUCCESS)),
+				// Sound: `into_pam_conv` produced a non-null pointer.
+				conv: unsafe { NonNull::new_unchecked(new_ptr) },
 				_conversation: PhantomData,
 			};
 
@@ -783,9 +793,8 @@ impl<ConvT> Context<ConvT> {
 impl<ConvT> Drop for Context<ConvT> {
 	#[rustversion::attr(since(1.48), doc(alias = "pam_end"))]
 	fn drop(&mut self) {
-		let conv = self.conversation_raw();
-		unsafe { pam_end(self.handle.into(), self.last_status.get()) };
-		drop(unsafe { Box::from_raw(conv) });
+		// Sound: `drop` runs once and `end()` bypasses it via `ManuallyDrop`.
+		unsafe { self.teardown() };
 	}
 }
 
@@ -813,6 +822,28 @@ mod tests {
 			context.user_bytes().unwrap().as_deref(),
 			Some(&b"us\xffer\xc3"[..])
 		);
+	}
+
+	/// A module replacing `PAM_CONV` must not influence teardown.
+	#[test]
+	fn test_teardown_ignores_replaced_conv_item() {
+		for use_end in [false, true] {
+			let mut context =
+				Context::new("test", Some("user"), crate::conv_null::Conversation::new()).unwrap();
+			let foreign = pam_sys::pam_conv {
+				conv: None,
+				appdata_ptr: ptr::null_mut(),
+			};
+			unsafe { context.set_item(pam_sys::PAM_CONV as c_int, (&raw const foreign).cast()) }
+				.unwrap();
+			// The handler is still reachable through the context itself.
+			let _ = context.conversation();
+			if use_end {
+				context.end().unwrap();
+			} else {
+				drop(context);
+			}
+		}
 	}
 
 	#[test]
