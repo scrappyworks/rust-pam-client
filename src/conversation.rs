@@ -93,6 +93,16 @@ pub trait ConversationHandler {
 	fn binary_prompt(&mut self, _type: u8, _data: &[u8]) -> Result<(u8, Vec<u8>), ErrorCode> {
 		Err(ErrorCode::CONV_ERR)
 	}
+
+	/// Called when a conversation round ends with an error reported to PAM.
+	///
+	/// This happens if a handler method returned an error, a message style was
+	/// unsupported, or the response buffer could not be allocated or filled.
+	/// Responses already collected for that round have been wiped and
+	/// discarded. Not called when the conversation succeeds.
+	///
+	/// The default implementation does nothing.
+	fn conversation_failed(&mut self) {}
 }
 
 macro_rules! impl_for_wrapper {
@@ -139,8 +149,50 @@ macro_rules! impl_for_wrapper {
 			) -> Result<(u8, Vec<u8>), ErrorCode> {
 				(**self).binary_prompt(type_, data)
 			}
+
+			#[inline]
+			fn conversation_failed(&mut self) {
+				(**self).conversation_failed()
+			}
 		}
 	};
 }
 impl_for_wrapper!(&'a mut T, <'a, T: ConversationHandler + ?Sized>);
 impl_for_wrapper!(Box<T>, <T: ConversationHandler + ?Sized>);
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[derive(Default)]
+	struct Counter(u32);
+
+	impl ConversationHandler for Counter {
+		fn prompt_echo_on(&mut self, _: &CStr) -> Result<CString, ErrorCode> {
+			Err(ErrorCode::CONV_ERR)
+		}
+		fn prompt_echo_off(&mut self, _: &CStr) -> Result<CString, ErrorCode> {
+			Err(ErrorCode::CONV_ERR)
+		}
+		fn text_info(&mut self, _: &CStr) {}
+		fn error_msg(&mut self, _: &CStr) {}
+		fn conversation_failed(&mut self) {
+			self.0 += 1;
+		}
+	}
+
+	#[test]
+	fn test_conversation_failed_forwarded() {
+		let mut inner = Counter::default();
+		{
+			let mut by_ref: &mut Counter = &mut inner;
+			ConversationHandler::conversation_failed(&mut by_ref);
+		}
+		let mut boxed: Box<dyn ConversationHandler> = Box::new(Counter::default());
+		boxed.conversation_failed();
+		let mut boxed_counter = Box::new(Counter::default());
+		ConversationHandler::conversation_failed(&mut boxed_counter);
+		assert_eq!(inner.0, 1);
+		assert_eq!(boxed_counter.0, 1);
+	}
+}

@@ -169,6 +169,7 @@ pub(crate) unsafe extern "C" fn pam_converse<T: ConversationHandler>(
 	let mut responses = match ResponseBuffer::new(num_msg as isize) {
 		Ok(buf) => buf,
 		Err(e) => {
+			handler.conversation_failed();
 			return e.code().repr();
 		}
 	};
@@ -242,6 +243,7 @@ pub(crate) unsafe extern "C" fn pam_converse<T: ConversationHandler>(
 	})();
 
 	if let Err(code) = outcome {
+		handler.conversation_failed();
 		return code.repr();
 	}
 
@@ -645,5 +647,98 @@ mod tests {
 			pam_sys::PAM_CONV_ERR as c_int,
 			"pam_conv returned unexpected error code `left`"
 		);
+	}
+
+	/// Handler that answers prompts and counts `conversation_failed` calls.
+	struct Recorder {
+		failed: u32,
+		fail_echo_off: bool,
+	}
+
+	impl ConversationHandler for Recorder {
+		fn prompt_echo_on(&mut self, _: &CStr) -> Result<CString, ErrorCode> {
+			Ok(c"user".to_owned())
+		}
+		fn prompt_echo_off(&mut self, _: &CStr) -> Result<CString, ErrorCode> {
+			if self.fail_echo_off {
+				Err(ErrorCode::CONV_AGAIN)
+			} else {
+				Ok(c"secret".to_owned())
+			}
+		}
+		fn text_info(&mut self, _: &CStr) {}
+		fn error_msg(&mut self, _: &CStr) {}
+		fn conversation_failed(&mut self) {
+			self.failed += 1;
+		}
+	}
+
+	fn run_batch(styles: &[c_int], fail_echo_off: bool) -> (c_int, u32, bool) {
+		let pam_conv = into_pam_conv(Box::new(Recorder {
+			failed: 0,
+			fail_echo_off,
+		}));
+		let text = c"prompt";
+		let msgs: Vec<PamMessage> = styles
+			.iter()
+			.map(|&msg_style| PamMessage {
+				msg_style,
+				msg: text.as_ptr().cast_mut(),
+			})
+			.collect();
+		let mut ptrs: Vec<*const PamMessage> = msgs.iter().map(|m| m as *const _).collect();
+		let mut responses: *mut PamResponse = ptr::null_mut();
+		let code = unsafe {
+			(pam_conv.conv.unwrap())(
+				styles.len() as c_int,
+				ptrs.as_mut_ptr(),
+				&mut responses,
+				pam_conv.appdata_ptr,
+			)
+		};
+		let handler = unsafe { Box::from_raw(from_pam_conv::<Recorder>(&pam_conv)) };
+		let have_responses = !responses.is_null();
+		if have_responses {
+			for i in 0..styles.len() {
+				unsafe { free((*responses.add(i)).resp.cast()) };
+			}
+			unsafe { free(responses.cast()) };
+		}
+		(code, handler.failed, have_responses)
+	}
+
+	#[test]
+	fn test_failed_after_unsupported_style() {
+		let (code, failed, out) =
+			run_batch(&[pam_sys::PAM_PROMPT_ECHO_OFF as c_int, 0x7fff], false);
+		assert_eq!(code, ErrorCode::CONV_ERR.repr());
+		assert_eq!(failed, 1);
+		assert!(!out, "no responses may be handed to PAM on failure");
+	}
+
+	#[test]
+	fn test_failed_on_handler_error() {
+		let (code, failed, out) = run_batch(&[pam_sys::PAM_PROMPT_ECHO_OFF as c_int], true);
+		assert_eq!(code, ErrorCode::CONV_AGAIN.repr());
+		assert_eq!(failed, 1);
+		assert!(!out);
+	}
+
+	#[test]
+	fn test_not_failed_on_success() {
+		let (code, failed, out) = run_batch(&[pam_sys::PAM_PROMPT_ECHO_ON as c_int], false);
+		assert_eq!(code, pam_sys::PAM_SUCCESS as c_int);
+		assert_eq!(failed, 0);
+		assert!(out);
+	}
+
+	#[test]
+	fn test_failed_on_copy_failure() {
+		crate::resp_buf::FAIL_STRDUP.with(|f| f.set(true));
+		let (code, failed, out) = run_batch(&[pam_sys::PAM_PROMPT_ECHO_ON as c_int], false);
+		crate::resp_buf::FAIL_STRDUP.with(|f| f.set(false));
+		assert_eq!(code, ErrorCode::BUF_ERR.repr());
+		assert_eq!(failed, 1);
+		assert!(!out);
 	}
 }
