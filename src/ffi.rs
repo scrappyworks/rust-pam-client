@@ -62,10 +62,22 @@ const fn map_conv_string(input: CString) -> Option<CString> {
 /// `**PamMessage` as "array of pointers to `PamMessage` structs".
 #[cfg(not(target_os = "solaris"))]
 #[inline]
-fn msg_to_slice<'a>(msg: NonNull<*const PamMessage>, num_msg: usize) -> &'a [&'a PamMessage] {
-	// This is sound, as [&PamMessage] has the same layout as "array of ptrs
-	// to PamMessage structs" and msgs lives at least until we return.
-	unsafe { slice::from_raw_parts(msg.as_ptr().cast(), num_msg) }
+fn msg_to_slice<'a>(msg: NonNull<*const PamMessage>, num_msg: usize) -> &'a [*const PamMessage] {
+	// This is sound, as the slice has the same layout as the "array of ptrs
+	// to PamMessage structs" and msgs lives at least until we return. The
+	// entries are not assumed to be non-null; see `msg_entry`.
+	unsafe { slice::from_raw_parts(msg.as_ptr(), num_msg) }
+}
+
+/// Resolves one entry of the message array, `None` for a null entry.
+///
+/// # Safety
+/// A non-null `entry` must point to a `PamMessage` that stays valid for the
+/// returned lifetime.
+#[cfg(not(target_os = "solaris"))]
+#[inline]
+unsafe fn msg_entry(entry: &*const PamMessage) -> Option<&PamMessage> {
+	unsafe { entry.as_ref() }
 }
 
 /// Converts the message pointer into a slice for easy iteration.
@@ -78,6 +90,16 @@ fn msg_to_slice<'a>(msg: NonNull<*const PamMessage>, num_msg: usize) -> &'a [Pam
 	// This is sound, as *[PamMessage] has the same layout as "ptr to array
 	// of PamMessage structs" and msgs lives at least until we return.
 	unsafe { slice::from_raw_parts(*msg.as_ptr(), num_msg) }
+}
+
+/// Resolves one entry of the message array; entries cannot be null here.
+#[cfg(target_os = "solaris")]
+#[inline]
+///
+/// # Safety
+/// `entry` is a valid reference, so this is always sound.
+const unsafe fn msg_entry(entry: &PamMessage) -> Option<&PamMessage> {
+	Some(entry)
 }
 
 /// Maximum supported message number (for Linux and similar)
@@ -184,7 +206,12 @@ pub(crate) unsafe extern "C" fn pam_converse<T: ConversationHandler>(
 	// Call conversation handler for each message. On failure `responses` is
 	// dropped, which wipes and frees everything collected so far.
 	let outcome: Result<(), ErrorCode> = (|| {
-		for (i, message) in messages.iter().enumerate() {
+		for (i, entry) in messages.iter().enumerate() {
+			// A null entry is a broken module: refuse the conversation.
+			// Sound: PAM keeps every message alive until the callback returns.
+			let Some(message) = (unsafe { msg_entry(entry) }) else {
+				return Err(ErrorCode::CONV_ERR);
+			};
 			match message.msg_style as c_int {
 				// Special case: experimental binary messages (Linux)
 				#[cfg(target_os = "linux")]
@@ -723,6 +750,29 @@ mod tests {
 		assert_eq!(code, ErrorCode::CONV_ERR.repr());
 		assert_eq!(failed, 1);
 		assert!(!out, "no responses may be handed to PAM on failure");
+	}
+
+	#[test]
+	#[cfg(not(target_os = "solaris"))]
+	fn test_failed_on_null_message_entry() {
+		let pam_conv = into_pam_conv(Box::new(Recorder {
+			failed: 0,
+			fail_echo_off: false,
+		}));
+		let msg = PamMessage {
+			msg_style: pam_sys::PAM_PROMPT_ECHO_ON as c_int,
+			msg: c"prompt".as_ptr().cast_mut(),
+		};
+		// A valid entry followed by a null entry.
+		let mut ptrs: [*const PamMessage; 2] = [&msg, ptr::null()];
+		let mut responses: *mut PamResponse = ptr::null_mut();
+		let code = unsafe {
+			(pam_conv.conv.unwrap())(2, ptrs.as_mut_ptr(), &mut responses, pam_conv.appdata_ptr)
+		};
+		let handler = unsafe { Box::from_raw(from_pam_conv::<Recorder>(&pam_conv)) };
+		assert_eq!(code, ErrorCode::CONV_ERR.repr());
+		assert_eq!(handler.failed, 1);
+		assert!(responses.is_null(), "no responses may be handed to PAM");
 	}
 
 	#[test]
