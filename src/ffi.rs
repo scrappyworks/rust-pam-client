@@ -250,6 +250,8 @@ pub(crate) unsafe extern "C" fn pam_converse<T: ConversationHandler>(
 	})();
 
 	if let Err(code) = outcome {
+		// Wipe and free the partial responses before notifying the handler.
+		drop(responses);
 		handler.conversation_failed();
 		return code.repr();
 	}
